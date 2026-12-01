@@ -18,6 +18,7 @@ import voluptuous as vol
 from custom_components.smart_frame_engine.const import (
     CAPABILITY_DISPLAY_TMDB,
     CAPABILITY_NOW_PLAYING,
+    CAPABILITY_NOW_PLAYING_STOP,
     CAPABILITY_TITLE_CARD,
     DOMAIN,
 )
@@ -96,6 +97,7 @@ async def test_now_playing_from_a_media_player(
         "title": "One More Time",
         "duration_seconds": 320.0,
         "position_seconds": 20.0,
+        "player": PLAYER,
         # The relative picture is made absolute with the internal URL.
         "artwork_url": f"{INTERNAL_URL}/api/media_player_proxy/media_player.living_room?token=abc",
     }
@@ -166,6 +168,7 @@ async def test_now_playing_explicit_values_win(
         "artwork_url": "http://cdn.example/cover.jpg",
         "duration_seconds": 200.0,
         "position_seconds": 5.0,
+        "player": PLAYER,
     }
 
 
@@ -284,7 +287,8 @@ async def test_now_playing_ignores_unusable_attributes(
         ),
     )
     await _call(hass, "show_now_playing", {"media_player": PLAYER})
-    assert _posts(aioclient_mock, "/api/display/now-playing")[-1] == {"artist": "a" * 300}
+    body = _posts(aioclient_mock, "/api/display/now-playing")[-1]
+    assert body == {"artist": "a" * 300, "player": PLAYER}
 
 
 @pytest.mark.parametrize(
@@ -758,3 +762,51 @@ async def test_services_refresh_the_engine_state(
     before = sum(c[1].path == "/api/status" for c in aioclient_mock.mock_calls)
     await _call(hass, "show_now_playing", {"artist": "Air"})
     assert sum(c[1].path == "/api/status" for c in aioclient_mock.mock_calls) == before + 1
+
+
+# -- end_now_playing -------------------------------------------------------------------
+
+
+def _deletes(aioclient_mock: AiohttpClientMocker) -> list[dict[str, str]]:
+    return [
+        dict(c[1].query)
+        for c in aioclient_mock.mock_calls
+        if c[0] == "DELETE" and c[1].path == "/api/display/now-playing"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("data", "query"), [({"media_player": PLAYER}, {"player": PLAYER}), ({}, {})]
+)
+async def test_end_now_playing(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    data: dict[str, Any],
+    query: dict[str, str],
+) -> None:
+    """The player is only an identifier: it does not need to exist any more."""
+    await setup_engine(hass, aioclient_mock, api_key=API_KEY, auth="key")
+    aioclient_mock.delete(NOW_PLAYING, json={"cancelled": False})
+
+    await _call(hass, "end_now_playing", data)
+
+    assert _deletes(aioclient_mock) == [query]
+
+
+async def test_an_older_engine_gets_no_player_and_refuses_to_stop(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Without the capability the field is left out and the stop service says why."""
+    await setup_engine(hass, aioclient_mock, capabilities={CAPABILITY_NOW_PLAYING})
+    aioclient_mock.post(NOW_PLAYING, json=display_payload())
+    hass.states.async_set(PLAYER, "playing", _music(entity_picture=None))
+
+    await _call(hass, "show_now_playing", {"media_player": PLAYER})
+    assert "player" not in _posts(aioclient_mock, "/api/display/now-playing")[-1]
+
+    with pytest.raises(ServiceValidationError) as err:
+        await _call(hass, "end_now_playing", {"media_player": PLAYER})
+    assert err.value.translation_key == "capability_not_supported"
+    assert err.value.translation_placeholders is not None
+    assert err.value.translation_placeholders["capability"] == CAPABILITY_NOW_PLAYING_STOP
+    assert _deletes(aioclient_mock) == []

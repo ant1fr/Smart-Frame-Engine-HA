@@ -24,6 +24,7 @@ from .const import (
     CAPABILITY_AMBIENT_CONTEXT,
     CAPABILITY_DISPLAY_TMDB,
     CAPABILITY_NOW_PLAYING,
+    CAPABILITY_NOW_PLAYING_STOP,
     CAPABILITY_TITLE_CARD,
     DOMAIN,
 )
@@ -35,6 +36,7 @@ SERVICE_SET_AMBIENT_CONTEXT: Final = "set_ambient_context"
 SERVICE_CLEAR_AMBIENT_CONTEXT: Final = "clear_ambient_context"
 SERVICE_SEND_TITLE_CARD: Final = "send_title_card"
 SERVICE_SHOW_NOW_PLAYING: Final = "show_now_playing"
+SERVICE_END_NOW_PLAYING: Final = "end_now_playing"
 SERVICE_SHOW_MEDIA_POSTER: Final = "show_media_poster"
 
 ATTR_CONFIG_ENTRY_ID: Final = "config_entry_id"
@@ -127,6 +129,9 @@ SHOW_NOW_PLAYING_SCHEMA = _schema(
             vol.Coerce(int), vol.Range(min=MIN_TTL_SECONDS, max=MAX_TRACK_SECONDS)
         ),
     }
+)
+END_NOW_PLAYING_SCHEMA = _schema(
+    {vol.Optional(ATTR_MEDIA_PLAYER): cv.entity_domain("media_player")}
 )
 SHOW_MEDIA_POSTER_SCHEMA = _schema(
     {
@@ -348,7 +353,26 @@ async def _async_show_now_playing(call: ServiceCall) -> None:
     )
     for entry in entries:
         coordinator = entry.runtime_data
-        await coordinator.async_action(coordinator.client.async_now_playing(artist, **options))
+        # Naming the player lets end_now_playing end this player's cover only. Older engines
+        # reject the field.
+        player = (
+            state.entity_id
+            if state is not None and CAPABILITY_NOW_PLAYING_STOP in coordinator.capabilities
+            else None
+        )
+        await coordinator.async_action(
+            coordinator.client.async_now_playing(artist, player=player, **options)
+        )
+        await coordinator.async_request_refresh()
+
+
+async def _async_end_now_playing(call: ServiceCall) -> None:
+    """``DELETE /api/display/now-playing``."""
+    # The player is only an identifier here: it may be gone or unavailable by now.
+    player: str | None = call.data.get(ATTR_MEDIA_PLAYER)
+    for entry in _async_resolve_entries(call.hass, call, CAPABILITY_NOW_PLAYING_STOP):
+        coordinator = entry.runtime_data
+        await coordinator.async_action(coordinator.client.async_end_now_playing(player))
         await coordinator.async_request_refresh()
 
 
@@ -416,6 +440,12 @@ def async_setup_services(hass: HomeAssistant) -> None:
         SERVICE_SHOW_NOW_PLAYING,
         _async_show_now_playing,
         schema=SHOW_NOW_PLAYING_SCHEMA,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_END_NOW_PLAYING,
+        _async_end_now_playing,
+        schema=END_NOW_PLAYING_SCHEMA,
     )
     hass.services.async_register(
         DOMAIN,

@@ -40,7 +40,7 @@ TXT_PATH: Final = "path"
 TXT_AUTH: Final = "auth"
 TXT_INSTANCE_ID: Final = "instance_id"
 
-# Capability flags advertised in ``GET /api/health`` (contract v1.2, 19 flags).
+# Capability flags advertised in ``GET /api/health`` (contract v1.4, 20 flags).
 CAPABILITY_ACTIVITY_LOG: Final = "activity_log"
 CAPABILITY_AMBIENT_CONTEXT: Final = "ambient_context"
 CAPABILITY_DISPLAY_IMMICH: Final = "display_immich"
@@ -53,6 +53,7 @@ CAPABILITY_FRAME_PUSH: Final = "frame_push"
 CAPABILITY_FRAME_WAKEUP: Final = "frame_wakeup"
 CAPABILITY_NOW_PLAYING: Final = "now_playing"
 CAPABILITY_NOW_PLAYING_DEDUP: Final = "now_playing_dedup"
+CAPABILITY_NOW_PLAYING_STOP: Final = "now_playing_stop"
 CAPABILITY_PLAYGROUND: Final = "playground"
 CAPABILITY_RANDOM_DISCOVERY: Final = "random_discovery"
 CAPABILITY_SMART_MIX: Final = "smart_mix"
@@ -75,6 +76,7 @@ ALL_CAPABILITIES: Final[frozenset[str]] = frozenset(
         CAPABILITY_FRAME_WAKEUP,
         CAPABILITY_NOW_PLAYING,
         CAPABILITY_NOW_PLAYING_DEDUP,
+        CAPABILITY_NOW_PLAYING_STOP,
         CAPABILITY_PLAYGROUND,
         CAPABILITY_RANDOM_DISCOVERY,
         CAPABILITY_SMART_MIX,

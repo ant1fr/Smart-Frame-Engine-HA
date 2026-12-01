@@ -1,8 +1,14 @@
 blueprint:
   name: Smart Frame Engine - Show the album cover of the music playing
   description: >-
-    Shows the cover of the track that a media player is playing, with the artist and album, and
-    puts the previous image back when the track should be over.
+    Shows the cover of the track that a media player is playing, with the artist and album. The
+    cover stays while the music plays; the previous image comes back a few minutes after the
+    music is paused or stopped. Radio never replaces your picture (see "Ignore radio").
+
+
+    Needs engine 1.2.0 or later to bring the picture back after playback stops; with an older
+    engine the cover leaves on its own when the track should be over. Music cast straight from
+    a phone app is not reported to Home Assistant, so it cannot be shown.
 
 
     The cover of the media player is sent to the engine and tried first. If it is missing or
@@ -13,7 +19,8 @@ blueprint:
 
 
     Sending the same album again only extends its time on the frame, so it is safe that this
-    runs on every track change.
+    runs on every track change. It waits 2 seconds first, so that the player has reported the
+    whole new track.
   domain: automation
   source_url: https://github.com/ant1fr/Smart-Frame-Engine-HA/blob/main/blueprints/automation/smart_frame_engine/now_playing_cover.yaml
   author: ant1fr
@@ -32,6 +39,27 @@ blueprint:
       description: >-
         On: the player's cover is tried first, and the engine's lookup is the safety net. Off:
         the engine always looks the cover up itself.
+      default: true
+      selector:
+        boolean:
+    stop_after:
+      name: Remove the cover after
+      description: >-
+        Minutes without playback before the previous image returns. Up to 5: the engine removes
+        a cover on its own 5 minutes after the end of the track (its "grace" setting).
+      default: 3
+      selector:
+        number:
+          min: 0
+          max: 5
+          mode: box
+          unit_of_measurement: min
+    ignore_radio:
+      name: Ignore radio
+      description: >-
+        Radio keeps your picture on the frame. A stream counts as radio when the player gives
+        it no length, or when its address contains "://radio/" (Music Assistant). Turn off if
+        your player never reports the length of its tracks.
       default: true
       selector:
         boolean:
@@ -105,7 +133,12 @@ variables:
   show_title: !input show_title
   hold_minutes: !input hold_minutes
   ttl_seconds: !input ttl_seconds
+  ignore_radio: !input ignore_radio
   engine: !input engine
+
+# For the template trigger, which cannot see "variables".
+trigger_variables:
+  stop_player: !input media_player
 
 triggers:
   - trigger: state
@@ -117,27 +150,61 @@ triggers:
     entity_id: !input media_player
     attribute: media_title
     id: title
+  # Paused, stopped, off or unavailable for a while.
+  - trigger: template
+    value_template: "{{ not is_state(stop_player, 'playing') }}"
+    for:
+      minutes: !input stop_after
+    id: stopped
 
 conditions:
   - condition: template
-    value_template: "{{ is_state(media_player, 'playing') }}"
+    value_template: "{{ trigger.id == 'stopped' or is_state(media_player, 'playing') }}"
   # Starting playback with a new title fires both triggers: count it once, as 'started'.
   - condition: template
-    value_template: "{{ trigger.id == 'started' or trigger.from_state.state == 'playing' }}"
-  # Radio streams and some sources report no artist: there is nothing to show then.
-  - condition: template
-    value_template: "{{ (state_attr(media_player, 'media_artist') or '') | string | trim != '' }}"
+    value_template: "{{ trigger.id != 'title' or trigger.from_state.state == 'playing' }}"
 
 actions:
-  - alias: Show the cover
-    action: smart_frame_engine.show_now_playing
-    data: >-
-      {{ dict({
-        'config_entry_id': engine,
-        'media_player': media_player,
-        'use_media_player_picture': send_artwork,
-        'style': style,
-        'show_title': ((show_title == 'yes') if show_title else none),
-        'hold_minutes': hold_minutes or none,
-        'ttl_seconds': ttl_seconds or none,
-      }.items() | rejectattr('1', 'in', ['', none]) | list) }}
+  - if:
+      - condition: template
+        value_template: "{{ trigger.id != 'stopped' }}"
+    then:
+      # Players do not update every attribute at once; a newer change restarts the wait.
+      - delay:
+          seconds: 2
+      - condition: template
+        value_template: "{{ is_state(media_player, 'playing') }}"
+  - variables:
+      radio: >-
+        {{ ignore_radio and trigger.id != 'stopped' and
+           ('://radio/' in (state_attr(media_player, 'media_content_id') or '') | string
+            or not state_attr(media_player, 'media_duration')) }}
+  - if:
+      - condition: template
+        value_template: "{{ trigger.id == 'stopped' or radio }}"
+    then:
+      - alias: Remove the cover
+        action: smart_frame_engine.end_now_playing
+        # An engine older than 1.2.0 cannot do this: its covers leave on their own.
+        continue_on_error: true
+        data: >-
+          {{ dict({
+            'config_entry_id': engine,
+            'media_player': media_player,
+          }.items() | rejectattr('1', 'in', ['', none]) | list) }}
+    else:
+      # Some sources report no artist: there is nothing to show then.
+      - condition: template
+        value_template: "{{ (state_attr(media_player, 'media_artist') or '') | string | trim != '' }}"
+      - alias: Show the cover
+        action: smart_frame_engine.show_now_playing
+        data: >-
+          {{ dict({
+            'config_entry_id': engine,
+            'media_player': media_player,
+            'use_media_player_picture': send_artwork,
+            'style': style,
+            'show_title': ((show_title == 'yes') if show_title else none),
+            'hold_minutes': hold_minutes or none,
+            'ttl_seconds': ttl_seconds or none,
+          }.items() | rejectattr('1', 'in', ['', none]) | list) }}

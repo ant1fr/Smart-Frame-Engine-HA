@@ -319,6 +319,20 @@
         }
       }
     },
+    "end_now_playing": {
+      "name": "End album cover",
+      "description": "Tells the engine that playback stopped: the album cover is removed and the previous picture comes back. Posters and text cards are left alone.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Engine",
+          "description": "The Smart Frame Engine to use. Optional when only one is set up."
+        },
+        "media_player": {
+          "name": "Media player",
+          "description": "Only end the cover that this player put up. Leave empty to end any album cover."
+        }
+      }
+    },
     "show_media_poster": {
       "name": "Show movie or series poster",
       "description": "Finds a movie or series on TMDB and shows its poster. Pick a media player to fill the fields from it; values you set yourself win. The player's picture is only used when TMDB has no match.",

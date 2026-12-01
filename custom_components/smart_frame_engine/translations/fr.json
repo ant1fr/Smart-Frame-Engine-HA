@@ -319,6 +319,20 @@
         }
       }
     },
+    "end_now_playing": {
+      "name": "Retirer la pochette d'album",
+      "description": "Signale au moteur que la lecture est arrêtée : la pochette est retirée et l'image précédente revient. Les affiches et les cartes de texte ne sont pas touchées.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Moteur",
+          "description": "Le Smart Frame Engine à utiliser. Facultatif si un seul est configuré."
+        },
+        "media_player": {
+          "name": "Lecteur multimédia",
+          "description": "Ne retirer que la pochette affichée par ce lecteur. Laissez vide pour retirer n'importe quelle pochette."
+        }
+      }
+    },
     "show_media_poster": {
       "name": "Afficher l'affiche d'un film ou d'une série",
       "description": "Trouve un film ou une série sur TMDB et affiche son affiche. Choisissez un lecteur multimédia pour remplir les champs à partir de lui ; les valeurs que vous indiquez priment. L'image du lecteur n'est utilisée que si TMDB ne trouve rien.",
