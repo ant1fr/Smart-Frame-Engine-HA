@@ -1,0 +1,300 @@
+blueprint:
+  name: Smart Frame Engine - Show covers and posters from several players, by priority
+  description: >-
+    Follows several media players (speakers, TVs...) in the order you give them. The first one in
+    the list that is playing something gets the frame: the poster for a movie or series, the album
+    cover for music. Players below it are ignored until it stops. A short pause keeps its place.
+
+
+    When it stops, the next player that is playing takes over. When none is, its album cover or
+    poster is removed and the previous image comes back.
+
+
+    Use this instead of the single player album cover and poster blueprints: automations for the
+    same players would compete with it. An automation remembers nothing, so a player that
+    reports its track in several steps may only be picked up at its next title.
+
+
+    Needs this integration's "End a player's cover or poster" action. With engine 1.3.0 or later
+    covers and posters are removed, and a poster already on the frame is not drawn again when
+    playback resumes. Engine 1.2 only removes album covers: posters stay until their duration is
+    over. With an older engine both leave on their own. The picture of a media player is a Home Assistant address, so the engine must be able to
+    reach Home Assistant's internal URL (Settings > System > Network).
+  domain: automation
+  source_url: https://github.com/ant1fr/Smart-Frame-Engine-HA/blob/main/blueprints/automation/smart_frame_engine/media_priority.yaml
+  author: ant1fr
+  homeassistant:
+    min_version: 2026.1.0
+  input:
+    media_players:
+      name: Media players
+      description: Drag to order them. The one at the top has the highest priority.
+      selector:
+        entity:
+          multiple: true
+          reorder: true
+          filter:
+            domain: media_player
+    stop_after:
+      name: Hand over after
+      description: >-
+        Minutes without playback before a player loses its place: the next one takes over, or its
+        cover or poster is removed. Up to 5: the engine removes a cover on its own 5 minutes after
+        the end of the track (its "grace" setting).
+      default: 3
+      selector:
+        number:
+          min: 0
+          max: 5
+          mode: box
+          unit_of_measurement: min
+    send_artwork:
+      name: "Music: send the player's cover"
+      description: >-
+        On: the player's cover is tried first, and the engine's lookup is the safety net. Off:
+        the engine always looks the cover up itself.
+      default: true
+      selector:
+        boolean:
+    ignore_radio:
+      name: "Music: ignore radio"
+      description: >-
+        A player on the radio is treated as playing nothing. A stream counts as radio when the
+        player gives it no length, or when its address contains "://radio/" (Music Assistant).
+        Turn off if your player never reports the length of its tracks.
+      default: true
+      selector:
+        boolean:
+    style:
+      name: "Music: style"
+      default: ""
+      selector:
+        select:
+          options:
+            - label: Engine default
+              value: ""
+            - label: Sleeve
+              value: sleeve
+            - label: Vinyl record
+              value: vinyl
+    show_title:
+      name: "Music: print the track title"
+      description: >-
+        Without the title, every track of the same album shares one picture, so the frame is
+        only refreshed when the album changes.
+      default: ""
+      selector:
+        select:
+          options:
+            - label: Engine default
+              value: ""
+            - label: "Yes"
+              value: "yes"
+            - label: "No"
+              value: "no"
+    ttl_seconds:
+      name: "Music: duration"
+      description: >-
+        Seconds before the previous image returns. 0 means it is worked out from the length of
+        the track.
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 86400
+          mode: box
+          unit_of_measurement: s
+    use_media_player_picture:
+      name: "Movies: use the player's picture as fallback"
+      description: Sent to the engine and shown only when TMDB finds no poster.
+      default: true
+      selector:
+        boolean:
+    language:
+      name: "Movies: poster language"
+      description: >-
+        For example fr or fr-CA. Leave empty to use the language set in the engine.
+      default: ""
+      selector:
+        text:
+    ttl_minutes:
+      name: "Movies: duration"
+      description: >-
+        Minutes before the previous image returns (up to 1440). 0 means the engine's default.
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 1440
+          mode: box
+          unit_of_measurement: min
+    hold_minutes:
+      name: Protect from refresh
+      description: >-
+        Minutes during which scheduled refreshes will not replace the cover or poster. 0 means
+        the engine's default.
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 10080
+          mode: box
+          unit_of_measurement: min
+    engine:
+      name: Smart Frame Engine
+      description: Only needed when you have several engines. Leave empty otherwise.
+      default: ""
+      selector:
+        config_entry:
+          integration: smart_frame_engine
+
+# The latest change that matters wins. Changes that do not matter are stopped by the
+# conditions, so they never cancel a run in progress.
+mode: restart
+max_exceeded: silent
+
+variables:
+  media_players: !input media_players
+  stop_after: !input stop_after
+  send_artwork: !input send_artwork
+  ignore_radio: !input ignore_radio
+  style: !input style
+  show_title: !input show_title
+  ttl_seconds: !input ttl_seconds
+  use_media_player_picture: !input use_media_player_picture
+  language: !input language
+  ttl_minutes: !input ttl_minutes
+  hold_minutes: !input hold_minutes
+  engine: !input engine
+  # What to do about the player that changed: "show" a player's cover or poster, "end" what
+  # the one that changed put up, or "none". Worked out again after the settle delay.
+  plan: &plan >-
+    {#- What a player's attributes allow to show: "poster", "cover" or nothing. #}
+    {%- macro kind(attrs) -%}
+      {%- set type = attrs.get('media_content_type') -%}
+      {%- if type in ['movie', 'tvshow', 'episode'] -%}
+        {%- if (attrs.get('media_series_title') or attrs.get('media_title') or '') | string | trim -%}
+          poster
+        {%- endif -%}
+      {%- elif type not in ['video', 'channel', 'app', 'game', 'image']
+            and (attrs.get('media_artist') or '') | string | trim -%}
+        {%- if not (ignore_radio and
+              ('://radio/' in (attrs.get('media_content_id') or '') | string
+               or not attrs.get('media_duration'))) -%}
+          cover
+        {%- endif -%}
+      {%- endif -%}
+    {%- endmacro -%}
+    {%- set me = trigger.entity_id | default('') -%}
+    {%- set stopped = trigger.id | default('') == 'stopped' -%}
+    {#- The first player that has something to show and is playing, or paused only briefly. #}
+    {%- set top = namespace(player='', rank=0, kind='', playing=false) -%}
+    {%- for id in media_players -%}
+      {%- set player = states[id] -%}
+      {%- if not top.player and player is not none and not (stopped and id == me) -%}
+        {%- set found = kind(player.attributes) | trim -%}
+        {%- set held = player.state in ['paused', 'buffering']
+              and now() - player.last_changed < timedelta(minutes=stop_after) -%}
+        {%- if found and (player.state == 'playing' or held) -%}
+          {%- set top.player = id -%}
+          {%- set top.rank = loop.index0 -%}
+          {%- set top.kind = found -%}
+          {%- set top.playing = player.state == 'playing' -%}
+        {%- endif -%}
+      {%- endif -%}
+    {%- endfor -%}
+    {%- set playing = me in media_players and is_state(me, 'playing') -%}
+    {%- if me not in media_players or (not stopped and not playing) -%}
+      {{ {'action': 'none'} }}
+    {%- elif top.player and top.rank < media_players.index(me) -%}
+      {{ {'action': 'none'} }}
+    {%- elif top.player == me -%}
+      {{ {'action': 'show', 'player': me, 'kind': top.kind} }}
+    {%- elif not top.player or not top.playing -%}
+      {{ {'action': 'end', 'player': me} }}
+    {%- elif trigger.from_state is not none and kind(trigger.from_state.attributes) | trim -%}
+      {{ {'action': 'show', 'player': top.player, 'kind': top.kind} }}
+    {%- else -%}
+      {{ {'action': 'none'} }}
+    {%- endif -%}
+
+triggers:
+  - trigger: state
+    entity_id: !input media_players
+    to: playing
+    id: started
+  # Changes while playing. Position updates are not listened to: they come every few seconds.
+  - trigger: state
+    entity_id: !input media_players
+    attribute: media_title
+    id: title
+  # Paused, stopped, off or unavailable for a while.
+  - trigger: state
+    entity_id: !input media_players
+    from: playing
+    for:
+      minutes: !input stop_after
+    id: stopped
+
+conditions:
+  # Starting playback with a new title fires both triggers: count it once, as 'started'.
+  - condition: template
+    value_template: >-
+      {{ trigger.id | default('') != 'title' or trigger.from_state.state == 'playing' }}
+  - condition: template
+    value_template: "{{ plan.action != 'none' }}"
+
+actions:
+  - if:
+      - condition: template
+        value_template: "{{ trigger.id != 'stopped' }}"
+    then:
+      # Players do not update every attribute at once; a newer change restarts the wait.
+      - delay:
+          seconds: 2
+  - variables:
+      plan: *plan
+  - condition: template
+    value_template: "{{ plan.action != 'none' }}"
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: "{{ plan.action == 'end' }}"
+        sequence:
+          - alias: Remove the cover or poster
+            action: smart_frame_engine.end_playback
+            # An engine older than 1.2.0 cannot do this: its pictures leave on their own.
+            continue_on_error: true
+            data: >-
+              {{ dict({
+                'config_entry_id': engine,
+                'media_player': plan.player,
+              }.items() | rejectattr('1', 'in', ['', none]) | list) }}
+      - conditions:
+          - condition: template
+            value_template: "{{ plan.kind == 'poster' }}"
+        sequence:
+          - alias: Show the poster
+            action: smart_frame_engine.show_media_poster
+            data: >-
+              {{ dict({
+                'config_entry_id': engine,
+                'media_player': plan.player,
+                'use_media_player_picture': use_media_player_picture,
+                'language': language | trim,
+                'ttl_minutes': ttl_minutes or none,
+                'hold_minutes': hold_minutes or none,
+              }.items() | rejectattr('1', 'in', ['', none]) | list) }}
+    default:
+      - alias: Show the cover
+        action: smart_frame_engine.show_now_playing
+        data: >-
+          {{ dict({
+            'config_entry_id': engine,
+            'media_player': plan.player,
+            'use_media_player_picture': send_artwork,
+            'style': style,
+            'show_title': ((show_title == 'yes') if show_title else none),
+            'hold_minutes': hold_minutes or none,
+            'ttl_seconds': ttl_seconds or none,
+          }.items() | rejectattr('1', 'in', ['', none]) | list) }}

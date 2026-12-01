@@ -108,6 +108,7 @@ def test_services_yaml_matches_schemas_and_translations() -> None:
         services.SERVICE_SEND_TITLE_CARD: services.SEND_TITLE_CARD_SCHEMA,
         services.SERVICE_SHOW_NOW_PLAYING: services.SHOW_NOW_PLAYING_SCHEMA,
         services.SERVICE_END_NOW_PLAYING: services.END_NOW_PLAYING_SCHEMA,
+        services.SERVICE_END_PLAYBACK: services.END_PLAYBACK_SCHEMA,
         services.SERVICE_SHOW_MEDIA_POSTER: services.SHOW_MEDIA_POSTER_SCHEMA,
     }
     translated = _english()["services"]

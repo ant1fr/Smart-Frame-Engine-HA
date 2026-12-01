@@ -333,6 +333,20 @@
         }
       }
     },
+    "end_playback": {
+      "name": "End a player's cover or poster",
+      "description": "Tells the engine that a media player stopped: the album cover or poster it put up is removed and the previous picture comes back. Text cards and pictures of other players are left alone. Engine 1.2 can only remove album covers.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Engine",
+          "description": "The Smart Frame Engine to use. Optional when only one is set up."
+        },
+        "media_player": {
+          "name": "Media player",
+          "description": "The player that stopped."
+        }
+      }
+    },
     "show_media_poster": {
       "name": "Show movie or series poster",
       "description": "Finds a movie or series on TMDB and shows its poster. Pick a media player to fill the fields from it; values you set yourself win. The player's picture is only used when TMDB has no match.",

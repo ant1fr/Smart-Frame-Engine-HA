@@ -2,7 +2,13 @@ blueprint:
   name: Smart Frame Engine - Show the poster of the movie or series playing
   description: >-
     Shows the poster of the movie or series that a media player (TV, Plex, Jellyfin, Kodi...) is
-    playing, and puts the previous image back after the duration below.
+    playing. The previous image comes back a few minutes after it is paused or stopped, or after
+    the duration below.
+
+
+    Needs engine 1.3.0 or later to remove the poster when playback stops, and then a poster
+    already on the frame is not drawn again when playback resumes. With an older engine the
+    poster stays until its duration is over.
 
 
     The engine finds the poster on TMDB. The picture of the media player is only used when TMDB
@@ -37,6 +43,18 @@ blueprint:
       default: ""
       selector:
         text:
+    stop_after:
+      name: Remove the poster after
+      description: >-
+        Minutes without playback before the previous image returns. Raise it to keep the poster
+        during longer breaks.
+      default: 5
+      selector:
+        number:
+          min: 0
+          max: 60
+          mode: box
+          unit_of_measurement: min
     ttl_minutes:
       name: Duration
       description: >-
@@ -80,6 +98,10 @@ variables:
   hold_minutes: !input hold_minutes
   engine: !input engine
 
+# For the template trigger, which cannot see "variables".
+trigger_variables:
+  stop_player: !input media_player
+
 triggers:
   - trigger: state
     entity_id: !input media_player
@@ -89,30 +111,48 @@ triggers:
     entity_id: !input media_player
     attribute: media_title
     id: title
+  # Paused, stopped, off or unavailable for a while.
+  - trigger: template
+    value_template: "{{ not is_state(stop_player, 'playing') }}"
+    for:
+      minutes: !input stop_after
+    id: stopped
 
+# A change that is not a stop only counts with a movie or series to show, so that it never
+# cancels a run in progress for nothing.
 conditions:
   - condition: template
-    value_template: "{{ is_state(media_player, 'playing') }}"
-  # Starting playback with a new title fires both triggers: count it once, as 'started'.
-  - condition: template
-    value_template: "{{ trigger.id == 'started' or trigger.from_state.state == 'playing' }}"
-  - condition: template
     value_template: >-
-      {{ state_attr(media_player, 'media_content_type') in ['movie', 'tvshow', 'episode'] }}
-  - condition: template
-    value_template: >-
-      {{ (state_attr(media_player, 'media_series_title') or state_attr(media_player, 'media_title')
-         or '') | string | trim != '' }}
+      {{ trigger.id == 'stopped' or (
+           is_state(media_player, 'playing')
+           and (trigger.id == 'started' or trigger.from_state.state == 'playing')
+           and state_attr(media_player, 'media_content_type') in ['movie', 'tvshow', 'episode']
+           and (state_attr(media_player, 'media_series_title')
+                or state_attr(media_player, 'media_title') or '') | string | trim != '') }}
 
 actions:
-  - alias: Show the poster
-    action: smart_frame_engine.show_media_poster
-    data: >-
-      {{ dict({
-        'config_entry_id': engine,
-        'media_player': media_player,
-        'use_media_player_picture': use_media_player_picture,
-        'language': language | trim,
-        'ttl_minutes': ttl_minutes or none,
-        'hold_minutes': hold_minutes or none,
-      }.items() | rejectattr('1', 'in', ['', none]) | list) }}
+  - if:
+      - condition: template
+        value_template: "{{ trigger.id == 'stopped' }}"
+    then:
+      - alias: Remove the poster
+        action: smart_frame_engine.end_playback
+        # An engine older than 1.2.0 cannot do this: its posters leave on their own.
+        continue_on_error: true
+        data: >-
+          {{ dict({
+            'config_entry_id': engine,
+            'media_player': media_player,
+          }.items() | rejectattr('1', 'in', ['', none]) | list) }}
+    else:
+      - alias: Show the poster
+        action: smart_frame_engine.show_media_poster
+        data: >-
+          {{ dict({
+            'config_entry_id': engine,
+            'media_player': media_player,
+            'use_media_player_picture': use_media_player_picture,
+            'language': language | trim,
+            'ttl_minutes': ttl_minutes or none,
+            'hold_minutes': hold_minutes or none,
+          }.items() | rejectattr('1', 'in', ['', none]) | list) }}

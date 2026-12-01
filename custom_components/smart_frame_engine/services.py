@@ -25,10 +25,11 @@ from .const import (
     CAPABILITY_DISPLAY_TMDB,
     CAPABILITY_NOW_PLAYING,
     CAPABILITY_NOW_PLAYING_STOP,
+    CAPABILITY_PLAYBACK_STOP,
     CAPABILITY_TITLE_CARD,
     DOMAIN,
 )
-from .coordinator import SmartFrameConfigEntry
+from .coordinator import SmartFrameConfigEntry, SmartFrameCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -37,6 +38,7 @@ SERVICE_CLEAR_AMBIENT_CONTEXT: Final = "clear_ambient_context"
 SERVICE_SEND_TITLE_CARD: Final = "send_title_card"
 SERVICE_SHOW_NOW_PLAYING: Final = "show_now_playing"
 SERVICE_END_NOW_PLAYING: Final = "end_now_playing"
+SERVICE_END_PLAYBACK: Final = "end_playback"
 SERVICE_SHOW_MEDIA_POSTER: Final = "show_media_poster"
 
 ATTR_CONFIG_ENTRY_ID: Final = "config_entry_id"
@@ -133,6 +135,7 @@ SHOW_NOW_PLAYING_SCHEMA = _schema(
 END_NOW_PLAYING_SCHEMA = _schema(
     {vol.Optional(ATTR_MEDIA_PLAYER): cv.entity_domain("media_player")}
 )
+END_PLAYBACK_SCHEMA = _schema({vol.Required(ATTR_MEDIA_PLAYER): cv.entity_domain("media_player")})
 SHOW_MEDIA_POSTER_SCHEMA = _schema(
     {
         vol.Optional(ATTR_MEDIA_PLAYER): cv.entity_domain("media_player"),
@@ -155,10 +158,11 @@ SHOW_MEDIA_POSTER_SCHEMA = _schema(
 
 @callback
 def _async_resolve_entries(
-    hass: HomeAssistant, call: ServiceCall, capability: str
+    hass: HomeAssistant, call: ServiceCall, *capabilities: str
 ) -> list[SmartFrameConfigEntry]:
-    """Return the loaded engine this call targets, after checking its capability.
+    """Return the loaded engine this call targets, after checking its capabilities.
 
+    One of ``capabilities`` is enough; the error names the last one, so list the oldest last.
     ``config_entry_id`` may be omitted when exactly one engine is set up.
     """
     entries = hass.config_entries.async_entries(DOMAIN)
@@ -180,11 +184,11 @@ def _async_resolve_entries(
         raise ServiceValidationError(translation_domain=DOMAIN, translation_key="no_engine_loaded")
 
     for entry in loaded:
-        if capability not in entry.runtime_data.capabilities:
+        if entry.runtime_data.capabilities.isdisjoint(capabilities):
             raise ServiceValidationError(
                 translation_domain=DOMAIN,
                 translation_key="capability_not_supported",
-                translation_placeholders={"capability": capability, "name": entry.title},
+                translation_placeholders={"capability": capabilities[-1], "name": entry.title},
             )
     return loaded
 
@@ -311,6 +315,15 @@ def _async_player_of(call: ServiceCall) -> State | None:
     return _player(call.hass, call.data[ATTR_MEDIA_PLAYER])
 
 
+def _player_for(
+    coordinator: SmartFrameCoordinator, state: State | None, *capabilities: str
+) -> str | None:
+    """The ``player`` to send, when the engine accepts it (it has one of ``capabilities``)."""
+    if state is None or coordinator.capabilities.isdisjoint(capabilities):
+        return None
+    return state.entity_id
+
+
 async def _async_show_now_playing(call: ServiceCall) -> None:
     """``POST /api/display/now-playing``."""
     entries = _async_resolve_entries(call.hass, call, CAPABILITY_NOW_PLAYING)
@@ -353,12 +366,10 @@ async def _async_show_now_playing(call: ServiceCall) -> None:
     )
     for entry in entries:
         coordinator = entry.runtime_data
-        # Naming the player lets end_now_playing end this player's cover only. Older engines
-        # reject the field.
-        player = (
-            state.entity_id
-            if state is not None and CAPABILITY_NOW_PLAYING_STOP in coordinator.capabilities
-            else None
+        # Naming the player lets a stop end this player's cover only. Older engines reject
+        # the field.
+        player = _player_for(
+            coordinator, state, CAPABILITY_NOW_PLAYING_STOP, CAPABILITY_PLAYBACK_STOP
         )
         await coordinator.async_action(
             coordinator.client.async_now_playing(artist, player=player, **options)
@@ -373,6 +384,25 @@ async def _async_end_now_playing(call: ServiceCall) -> None:
     for entry in _async_resolve_entries(call.hass, call, CAPABILITY_NOW_PLAYING_STOP):
         coordinator = entry.runtime_data
         await coordinator.async_action(coordinator.client.async_end_now_playing(player))
+        await coordinator.async_request_refresh()
+
+
+async def _async_end_playback(call: ServiceCall) -> None:
+    """``DELETE /api/display/playback``, or the cover-only stop on an engine 1.2.
+
+    Without ``playback_stop`` the engine can only end the player's album cover.
+    """
+    player: str = call.data[ATTR_MEDIA_PLAYER]
+    for entry in _async_resolve_entries(
+        call.hass, call, CAPABILITY_PLAYBACK_STOP, CAPABILITY_NOW_PLAYING_STOP
+    ):
+        coordinator = entry.runtime_data
+        client = coordinator.client
+        await coordinator.async_action(
+            client.async_end_playback(player)
+            if CAPABILITY_PLAYBACK_STOP in coordinator.capabilities
+            else client.async_end_now_playing(player)
+        )
         await coordinator.async_request_refresh()
 
 
@@ -410,7 +440,10 @@ async def _async_show_media_poster(call: ServiceCall) -> None:
     )
     for entry in entries:
         coordinator = entry.runtime_data
-        await coordinator.async_action(coordinator.client.async_display_tmdb(query, **options))
+        player = _player_for(coordinator, state, CAPABILITY_PLAYBACK_STOP)
+        await coordinator.async_action(
+            coordinator.client.async_display_tmdb(query, player=player, **options)
+        )
         await coordinator.async_request_refresh()
 
 
@@ -446,6 +479,12 @@ def async_setup_services(hass: HomeAssistant) -> None:
         SERVICE_END_NOW_PLAYING,
         _async_end_now_playing,
         schema=END_NOW_PLAYING_SCHEMA,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_END_PLAYBACK,
+        _async_end_playback,
+        schema=END_PLAYBACK_SCHEMA,
     )
     hass.services.async_register(
         DOMAIN,

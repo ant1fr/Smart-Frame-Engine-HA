@@ -990,7 +990,8 @@ class SmartFrameClient:
         The cover given in ``artwork_url`` is tried first; without a usable one the engine
         looks a cover up itself (``enrich_artwork``, on by default). Omitted options keep
         the engine's defaults. Sending the album that is already shown only moves its expiry.
-        ``player`` needs the ``now_playing_stop`` capability: older engines reject it.
+        ``player`` needs the ``now_playing_stop`` or ``playback_stop`` capability: older
+        engines reject it.
         """
         body: dict[str, Any] = {"artist": artist}
         optional: dict[str, Any] = {
@@ -1021,6 +1022,13 @@ class SmartFrameClient:
         params = {"player": player} if player else None
         await self._json("DELETE", "/api/display/now-playing", params=params)
 
+    async def async_end_playback(self, player: str) -> None:
+        """``DELETE /api/display/playback``: ``player`` stopped, end its cover or poster.
+
+        Needs the ``playback_stop`` capability. Nothing to end is not an error.
+        """
+        await self._json("DELETE", "/api/display/playback", params={"player": player})
+
     async def async_display_tmdb(
         self,
         query: str,
@@ -1034,11 +1042,13 @@ class SmartFrameClient:
         ttl_minutes: int | None = None,
         hold_minutes: int | None = None,
         push_to_fraimic: bool | None = None,
+        player: str | None = None,
     ) -> DisplayResult:
         """``POST /api/display/tmdb``: show the poster of a movie or series.
 
         ``fallback_url`` is only used when TMDB has no match or fails. Omitted options keep
-        the engine's defaults.
+        the engine's defaults. ``player`` needs the ``playback_stop`` capability: older
+        engines reject it.
         """
         body: dict[str, Any] = {"query": query}
         optional: dict[str, Any] = {
@@ -1051,6 +1061,7 @@ class SmartFrameClient:
             "ttl_minutes": ttl_minutes,
             "hold_minutes": hold_minutes,
             "push_to_fraimic": push_to_fraimic,
+            "player": player,
         }
         body.update({key: value for key, value in optional.items() if value is not None})
         _, data = await self._json("POST", "/api/display/tmdb", json_body=body)
