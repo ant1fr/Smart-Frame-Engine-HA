@@ -6,7 +6,7 @@ Official Home Assistant custom integration (`smart_frame_engine`) for **Smart Fr
 - **Target Home Assistant Core:** 2026.1.0+ (Python 3.13.2+; CI and local tests run on Python 3.14, which latest HA and `pytest-homeassistant-custom-component` require)
 - **Integration Domain:** `smart_frame_engine`
 - **IoT Class:** `local_polling` (with Zeroconf mDNS discovery on `_smartframe._tcp.local.`)
-- **Supported Server Contract:** `SUPPORTED_API_VERSION = 1` (contract v1.1: the engine's `instance_id` from `GET /api/health` / Zeroconf TXT is the config entry `unique_id` and the `DeviceInfo` identifier)
+- **Supported Server Contract:** `SUPPORTED_API_VERSION = 1` (contract v1.4: the engine's `instance_id` from `GET /api/health` / Zeroconf TXT is the config entry `unique_id` and the `DeviceInfo` identifier; the `now_playing_stop` flag (engine 1.2.0) gates `end_now_playing` and the `player` field of now-playing requests, which older engines reject)
 - **Upstream API Contract (Single Source of Truth):**
   - Human-readable contract: `[https://github.com/ant1fr/Smart-Frame-Engine/blob/main/docs/API_CONTRACT.md](https://github.com/ant1fr/Smart-Frame-Engine/blob/main/docs/API_CONTRACT.md)`
   - Machine-readable OpenAPI schema: `[https://github.com/ant1fr/Smart-Frame-Engine/blob/main/docs/openapi.json](https://github.com/ant1fr/Smart-Frame-Engine/blob/main/docs/openapi.json)`
@@ -25,7 +25,7 @@ Official Home Assistant custom integration (`smart_frame_engine`) for **Smart Fr
 - `custom_components/smart_frame_engine/image.py` — Live preview entity of currently rendered frame image
 - `custom_components/smart_frame_engine/manifest.json` — HA integration metadata (strict `hassfest` key sorting)
 - `custom_components/smart_frame_engine/sensor.py` — Active source/mode, media title, engine version, ambient context
-- `custom_components/smart_frame_engine/services.py` — Service handlers (ambient context, title card, album cover, poster; capability-gated, `ServiceValidationError`), registered once from `async_setup`. Album covers: the player's picture is tried first, then the engine's own lookup; TMDB posters: the player's picture is only the fallback
+- `custom_components/smart_frame_engine/services.py` — Service handlers (ambient context, title card, album cover, poster; capability-gated, `ServiceValidationError`), registered once from `async_setup`. Album covers: the player's picture is tried first, then the engine's own lookup; covers stay while music plays and the blueprint ends them after playback stops, radio ignored; TMDB posters: the player's picture is only the fallback
 - `custom_components/smart_frame_engine/services.yaml` — Service definitions & UI selectors
 - `custom_components/smart_frame_engine/strings.json` — Base UI & error strings (must stay identical to `translations/en.json`)
 - `custom_components/smart_frame_engine/switch.py` — Family Mode toggle
