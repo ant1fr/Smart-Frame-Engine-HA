@@ -19,6 +19,7 @@ from custom_components.smart_frame_engine.const import (
     CAPABILITY_DISPLAY_TMDB,
     CAPABILITY_NOW_PLAYING,
     CAPABILITY_NOW_PLAYING_STOP,
+    CAPABILITY_PLAYBACK_STOP,
     CAPABILITY_TITLE_CARD,
     DOMAIN,
 )
@@ -425,6 +426,7 @@ async def test_poster_for_a_movie_player(
         "query": "Blade Runner",
         "media_type": "movie",
         "fallback_url": f"{INTERNAL_URL}/api/media_player_proxy/media_player.tv?token=abc",
+        "player": "media_player.tv",
     }
 
 
@@ -497,6 +499,7 @@ async def test_poster_explicit_values_win(
         "media_type": "multi",
         "season": 1,
         "fallback_url": "http://cdn.example/p.jpg",
+        "player": "media_player.tv",
     }
 
 
@@ -810,3 +813,102 @@ async def test_an_older_engine_gets_no_player_and_refuses_to_stop(
     assert err.value.translation_placeholders is not None
     assert err.value.translation_placeholders["capability"] == CAPABILITY_NOW_PLAYING_STOP
     assert _deletes(aioclient_mock) == []
+
+
+# -- end_playback ----------------------------------------------------------------------
+
+PLAYBACK = f"{BASE}/api/display/playback"
+
+
+def _stops(aioclient_mock: AiohttpClientMocker) -> list[tuple[str, dict[str, str]]]:
+    return [(c[1].path, dict(c[1].query)) for c in aioclient_mock.mock_calls if c[0] == "DELETE"]
+
+
+async def test_end_playback(hass: HomeAssistant, aioclient_mock: AiohttpClientMocker) -> None:
+    """One call ends what the player put up; the player does not need to exist any more."""
+    await setup_engine(hass, aioclient_mock, api_key=API_KEY, auth="key")
+    aioclient_mock.delete(PLAYBACK, json={"cancelled": False})
+
+    await _call(hass, "end_playback", {"media_player": PLAYER})
+
+    assert _stops(aioclient_mock) == [("/api/display/playback", {"player": PLAYER})]
+    call = [c for c in aioclient_mock.mock_calls if c[0] == "DELETE"][-1]
+    assert call[3]["X-API-Key"] == API_KEY
+
+
+async def test_end_playback_on_an_engine_that_only_ends_covers(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Engine 1.2: the cover-only stop is used, always for this player."""
+    await setup_engine(
+        hass,
+        aioclient_mock,
+        capabilities={CAPABILITY_NOW_PLAYING, CAPABILITY_NOW_PLAYING_STOP},
+    )
+    aioclient_mock.delete(NOW_PLAYING, json={"cancelled": False})
+
+    await _call(hass, "end_playback", {"media_player": PLAYER})
+
+    assert _stops(aioclient_mock) == [("/api/display/now-playing", {"player": PLAYER})]
+
+
+async def test_end_playback_on_an_engine_without_any_stop(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Older still: a translated error names the oldest capability that would do."""
+    await setup_engine(hass, aioclient_mock, capabilities={CAPABILITY_NOW_PLAYING})
+
+    with pytest.raises(ServiceValidationError) as err:
+        await _call(hass, "end_playback", {"media_player": PLAYER})
+
+    assert err.value.translation_key == "capability_not_supported"
+    assert err.value.translation_placeholders is not None
+    assert err.value.translation_placeholders["capability"] == CAPABILITY_NOW_PLAYING_STOP
+    assert _stops(aioclient_mock) == []
+
+
+async def test_end_playback_requires_a_player(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Without a player nothing is sent: the stop never ends someone else's picture."""
+    await setup_engine(hass, aioclient_mock)
+
+    with pytest.raises(vol.Invalid):
+        await _call(hass, "end_playback", {})
+
+    assert _stops(aioclient_mock) == []
+
+
+@pytest.mark.parametrize(
+    ("capabilities", "cover_has_player", "poster_has_player"),
+    [
+        ({CAPABILITY_PLAYBACK_STOP}, True, True),
+        ({CAPABILITY_NOW_PLAYING_STOP}, True, False),
+        (set(), False, False),
+    ],
+    ids=["playback_stop", "now_playing_stop", "neither"],
+)
+async def test_the_player_is_only_sent_to_engines_that_accept_it(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    capabilities: set[str],
+    cover_has_player: bool,
+    poster_has_player: bool,
+) -> None:
+    """Covers take it with either stop flag, posters only with playback_stop."""
+    await setup_engine(
+        hass,
+        aioclient_mock,
+        capabilities=capabilities | {CAPABILITY_NOW_PLAYING, CAPABILITY_DISPLAY_TMDB},
+    )
+    aioclient_mock.post(NOW_PLAYING, json=display_payload())
+    aioclient_mock.post(TMDB, json=display_payload())
+    hass.states.async_set(PLAYER, "playing", _music(entity_picture=None))
+
+    await _call(hass, "show_now_playing", {"media_player": PLAYER})
+    await _call(hass, "show_media_poster", {"media_player": PLAYER})
+
+    (cover,) = _posts(aioclient_mock, "/api/display/now-playing")
+    (poster,) = _posts(aioclient_mock, "/api/display/tmdb")
+    assert cover.get("player") == (PLAYER if cover_has_player else None)
+    assert poster.get("player") == (PLAYER if poster_has_player else None)

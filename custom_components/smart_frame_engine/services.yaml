@@ -241,6 +241,20 @@ end_now_playing:
           filter:
             domain: media_player
 
+end_playback:
+  fields:
+    config_entry_id:
+      required: false
+      selector:
+        config_entry:
+          integration: smart_frame_engine
+    media_player:
+      required: true
+      selector:
+        entity:
+          filter:
+            domain: media_player
+
 show_media_poster:
   fields:
     config_entry_id:

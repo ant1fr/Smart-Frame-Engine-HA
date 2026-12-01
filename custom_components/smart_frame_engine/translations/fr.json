@@ -333,6 +333,20 @@
         }
       }
     },
+    "end_playback": {
+      "name": "Retirer la pochette ou l'affiche d'un lecteur",
+      "description": "Signale au moteur qu'un lecteur multimédia s'est arrêté : la pochette ou l'affiche qu'il a affichée est retirée et l'image précédente revient. Les cartes de texte et les images des autres lecteurs ne sont pas touchées. Le moteur 1.2 ne peut retirer que les pochettes.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Moteur",
+          "description": "Le Smart Frame Engine à utiliser. Facultatif si un seul est configuré."
+        },
+        "media_player": {
+          "name": "Lecteur multimédia",
+          "description": "Le lecteur qui s'est arrêté."
+        }
+      }
+    },
     "show_media_poster": {
       "name": "Afficher l'affiche d'un film ou d'une série",
       "description": "Trouve un film ou une série sur TMDB et affiche son affiche. Choisissez un lecteur multimédia pour remplir les champs à partir de lui ; les valeurs que vous indiquez priment. L'image du lecteur n'est utilisée que si TMDB ne trouve rien.",

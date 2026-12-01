@@ -43,6 +43,7 @@ SCHEMAS = {
     services.SERVICE_SEND_TITLE_CARD: services.SEND_TITLE_CARD_SCHEMA,
     services.SERVICE_SHOW_NOW_PLAYING: services.SHOW_NOW_PLAYING_SCHEMA,
     services.SERVICE_END_NOW_PLAYING: services.END_NOW_PLAYING_SCHEMA,
+    services.SERVICE_END_PLAYBACK: services.END_PLAYBACK_SCHEMA,
     services.SERVICE_SHOW_MEDIA_POSTER: services.SHOW_MEDIA_POSTER_SCHEMA,
 }
 
@@ -50,11 +51,12 @@ SCHEMAS = {
 # -- Static checks ---------------------------------------------------------------------
 
 
-def test_there_are_five_blueprints() -> None:
-    """Weather, presence, title card, music and TV."""
+def test_there_are_six_blueprints() -> None:
+    """Weather, presence, title card, music, TV and several players by priority."""
     assert [path.name for path in BLUEPRINT_FILES] == [
         "ambient_presence.yaml",
         "ambient_weather.yaml",
+        "media_priority.yaml",
         "now_playing_cover.yaml",
         "title_card.yaml",
         "tv_poster.yaml",
@@ -1008,3 +1010,456 @@ async def test_music_an_older_engine_does_not_break_the_automation(
     await _resume(hass, freezer)
 
     assert calls == [SHOW_COVER]
+
+
+@pytest.mark.parametrize("state", ["paused", "idle", "off", "unavailable"])
+async def test_tv_removes_the_poster_a_while_after_playback_stops(
+    hass: HomeAssistant,
+    calls: list[tuple[str, dict[str, Any]]],
+    freezer: FrozenDateTimeFactory,
+    state: str,
+) -> None:
+    """Nothing happens right away; after five minutes the poster is ended, once."""
+    await _set(hass, TV, "playing", MOVIE)
+    await _setup(hass, "tv_poster", {"media_player": TV})
+
+    await _set(hass, TV, state, MOVIE)
+    await _wait(hass, freezer, timedelta(minutes=4, seconds=50))
+    assert calls == []
+
+    await _wait(hass, freezer, timedelta(seconds=15))
+    assert calls == [("end_playback", {"media_player": TV})]
+
+
+async def test_tv_a_short_pause_keeps_the_poster(
+    hass: HomeAssistant,
+    calls: list[tuple[str, dict[str, Any]]],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Resuming before the delay is over cancels the removal."""
+    await _set(hass, TV, "playing", MOVIE)
+    await _setup(hass, "tv_poster", {"media_player": TV})
+
+    await _set(hass, TV, "paused", MOVIE)
+    await _wait(hass, freezer, timedelta(minutes=1))
+    await _set(hass, TV, "playing", MOVIE)
+    await _wait(hass, freezer, timedelta(minutes=10))
+
+    assert calls == [SHOW_POSTER]
+
+
+async def test_tv_stop_delay_and_engine_are_inputs(
+    hass: HomeAssistant,
+    calls: list[tuple[str, dict[str, Any]]],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """The delay is configurable and the engine is forwarded."""
+    await _set(hass, TV, "playing", MOVIE)
+    await _setup(hass, "tv_poster", {"media_player": TV, "stop_after": 20, "engine": "abc123"})
+
+    await _set(hass, TV, "off")
+    await _wait(hass, freezer, timedelta(minutes=19))
+    assert calls == []
+
+    await _wait(hass, freezer, timedelta(minutes=2))
+    assert calls == [("end_playback", {"config_entry_id": "abc123", "media_player": TV})]
+
+
+# -- Several players by priority -------------------------------------------------------
+
+RADIO = {"media_title": "France Inter"}
+END_PLAYER = ("end_playback", {"media_player": SPEAKER})
+APP = {"media_content_type": "app", "media_title": "YouTube", "media_artist": "Someone"}
+
+
+async def _priority(hass: HomeAssistant, players: list[str], **inputs: Any) -> None:
+    await _setup(hass, "media_priority", {"media_players": players, **inputs})
+
+
+async def _play(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    entity_id: str,
+    attributes: dict[str, Any],
+) -> None:
+    """Start or change playback under a frozen clock, then let the settle delay pass."""
+    hass.states.async_set(entity_id, "playing", attributes)
+    await _wait(hass, freezer, timedelta(seconds=3))
+
+
+async def test_priority_a_higher_player_takes_the_frame(
+    hass: HomeAssistant, calls: list[tuple[str, dict[str, Any]]]
+) -> None:
+    """A lower player is shown while alone, until a higher one starts."""
+    await _set(hass, TV, "idle")
+    await _set(hass, SPEAKER, "idle")
+    await _priority(hass, [TV, SPEAKER])
+
+    await _set(hass, SPEAKER, "playing", SONG)
+    await _set(hass, TV, "playing", MOVIE)
+
+    assert calls == [SHOW_COVER, SHOW_POSTER]
+
+
+async def test_priority_lower_players_are_ignored(
+    hass: HomeAssistant, calls: list[tuple[str, dict[str, Any]]]
+) -> None:
+    """Starting and changing tracks below the winner calls nothing."""
+    await _set(hass, TV, "playing", MOVIE)
+    await _set(hass, SPEAKER, "idle")
+    await _priority(hass, [TV, SPEAKER])
+
+    await _set(hass, SPEAKER, "playing", SONG)
+    await _set(hass, SPEAKER, "playing", SONG | {"media_title": "Aerodynamic"})
+    await _set(hass, SPEAKER, "playing", RADIO)
+
+    assert calls == []
+
+
+async def test_priority_follows_the_order_of_the_list(
+    hass: HomeAssistant, calls: list[tuple[str, dict[str, Any]]]
+) -> None:
+    """With the speaker on top, it beats the TV."""
+    await _set(hass, TV, "playing", MOVIE)
+    await _set(hass, SPEAKER, "idle")
+    await _priority(hass, [SPEAKER, TV])
+
+    await _set(hass, SPEAKER, "playing", SONG)
+    await _set(hass, TV, "playing", MOVIE | {"media_title": "Dune"})
+
+    assert calls == [SHOW_COVER]
+
+
+@pytest.mark.parametrize(
+    "attributes",
+    [APP, RADIO, {"media_content_type": "video", "media_title": "Clip", "media_artist": "X"}],
+)
+async def test_priority_a_player_with_nothing_to_show_does_not_block(
+    hass: HomeAssistant,
+    calls: list[tuple[str, dict[str, Any]]],
+    attributes: dict[str, Any],
+) -> None:
+    """An app, a radio or a video on the top player leaves the frame to the next one."""
+    await _set(hass, TV, "playing", attributes)
+    await _set(hass, SPEAKER, "idle")
+    await _priority(hass, [TV, SPEAKER])
+
+    await _set(hass, SPEAKER, "playing", SONG)
+
+    assert calls == [SHOW_COVER]
+
+
+async def test_priority_music_on_a_tv_shows_a_cover(
+    hass: HomeAssistant, calls: list[tuple[str, dict[str, Any]]]
+) -> None:
+    """The content decides between cover and poster, not the kind of player."""
+    await _set(hass, TV, "idle")
+    await _priority(hass, [TV])
+
+    await _set(hass, TV, "playing", SONG | {"media_content_type": "music"})
+
+    assert calls == [("show_now_playing", {"media_player": TV, "use_media_player_picture": True})]
+
+
+async def test_priority_radio_can_be_shown(
+    hass: HomeAssistant, calls: list[tuple[str, dict[str, Any]]]
+) -> None:
+    """With 'ignore radio' off, a stream with an artist counts."""
+    await _set(hass, SPEAKER, "idle")
+    await _priority(hass, [SPEAKER], ignore_radio=False)
+
+    await _set(hass, SPEAKER, "playing", {"media_artist": "Air", "media_title": "Sexy Boy"})
+
+    assert calls == [SHOW_COVER]
+
+
+async def test_priority_tolerates_a_player_that_does_not_exist(
+    hass: HomeAssistant, calls: list[tuple[str, dict[str, Any]]]
+) -> None:
+    """A removed entity left in the list is skipped."""
+    await _set(hass, SPEAKER, "idle")
+    await _priority(hass, ["media_player.gone", SPEAKER])
+
+    await _set(hass, SPEAKER, "playing", SONG)
+
+    assert calls == [SHOW_COVER]
+
+
+async def test_priority_an_ignored_change_does_not_cancel_a_pending_one(
+    hass: HomeAssistant,
+    calls: list[tuple[str, dict[str, Any]]],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A lower player starting during the settle delay leaves the higher one's run alone."""
+    await _set(hass, TV, "idle")
+    await _set(hass, SPEAKER, "idle")
+    await _priority(hass, [TV, SPEAKER])
+
+    hass.states.async_set(TV, "playing", MOVIE)
+    await _play(hass, freezer, SPEAKER, SONG)
+
+    assert calls == [SHOW_POSTER]
+
+
+@pytest.mark.parametrize("state", ["paused", "idle", "off", "unavailable"])
+async def test_priority_the_next_player_takes_over_after_a_stop(
+    hass: HomeAssistant,
+    calls: list[tuple[str, dict[str, Any]]],
+    freezer: FrozenDateTimeFactory,
+    state: str,
+) -> None:
+    """Nothing happens right away; after the delay the speaker gets the frame."""
+    await _set(hass, TV, "playing", MOVIE)
+    await _set(hass, SPEAKER, "playing", SONG)
+    await _priority(hass, [TV, SPEAKER])
+
+    await _set(hass, TV, state, MOVIE)
+    await _wait(hass, freezer, timedelta(minutes=2, seconds=50))
+    assert calls == []
+
+    await _wait(hass, freezer, timedelta(seconds=15))
+    assert calls == [SHOW_COVER]
+
+
+async def test_priority_a_poster_takes_over_from_a_cover(
+    hass: HomeAssistant,
+    calls: list[tuple[str, dict[str, Any]]],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """The handover works from music to a movie too."""
+    await _set(hass, TV, "playing", MOVIE)
+    await _set(hass, SPEAKER, "playing", SONG)
+    await _priority(hass, [SPEAKER, TV])
+
+    await _set(hass, SPEAKER, "idle")
+    await _wait(hass, freezer, timedelta(minutes=4))
+
+    assert calls == [SHOW_POSTER]
+
+
+async def test_priority_a_short_pause_keeps_the_place(
+    hass: HomeAssistant,
+    calls: list[tuple[str, dict[str, Any]]],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A lower player cannot take the frame during a short pause of a higher one."""
+    await _set(hass, TV, "playing", MOVIE)
+    await _set(hass, SPEAKER, "playing", SONG)
+    await _priority(hass, [TV, SPEAKER])
+
+    await _set(hass, TV, "paused", MOVIE)
+    await _wait(hass, freezer, timedelta(minutes=1))
+    await _play(hass, freezer, SPEAKER, SONG | {"media_title": "Aerodynamic"})
+    assert calls == []
+
+    await _play(hass, freezer, TV, MOVIE)
+    await _wait(hass, freezer, timedelta(minutes=10))
+    assert calls == [SHOW_POSTER]
+
+
+async def test_priority_without_delay_a_pause_hands_over_at_once(
+    hass: HomeAssistant,
+    calls: list[tuple[str, dict[str, Any]]],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """With a delay of 0, a paused player has no priority left."""
+    await _set(hass, TV, "playing", MOVIE)
+    await _set(hass, SPEAKER, "playing", SONG)
+    await _priority(hass, [TV, SPEAKER], stop_after=0)
+
+    await _set(hass, TV, "paused", MOVIE)
+    await _wait(hass, freezer, timedelta(seconds=1))
+
+    assert calls == [SHOW_COVER]
+
+
+async def test_priority_the_cover_is_removed_when_nothing_is_left(
+    hass: HomeAssistant,
+    calls: list[tuple[str, dict[str, Any]]],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """The last player to stop ends its cover."""
+    await _set(hass, TV, "idle")
+    await _set(hass, SPEAKER, "playing", SONG)
+    await _priority(hass, [TV, SPEAKER])
+
+    await _set(hass, SPEAKER, "paused", SONG)
+    await _wait(hass, freezer, timedelta(minutes=4))
+
+    assert calls == [END_PLAYER]
+
+
+async def test_priority_a_paused_lower_player_is_not_shown(
+    hass: HomeAssistant,
+    calls: list[tuple[str, dict[str, Any]]],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Both stop a minute apart: each cover is ended, no picture is sent again."""
+    await _set(hass, TV, "playing", SONG)
+    await _set(hass, SPEAKER, "playing", SONG)
+    await _priority(hass, [TV, SPEAKER])
+
+    await _set(hass, TV, "paused", SONG)
+    await _wait(hass, freezer, timedelta(minutes=1))
+    await _set(hass, SPEAKER, "paused", SONG)
+    await _wait(hass, freezer, timedelta(minutes=2, seconds=5))
+    assert calls == [("end_playback", {"media_player": TV})]
+
+    await _wait(hass, freezer, timedelta(minutes=1))
+    assert calls == [("end_playback", {"media_player": TV}), END_PLAYER]
+
+
+async def test_priority_the_poster_is_removed_when_nothing_is_left(
+    hass: HomeAssistant,
+    calls: list[tuple[str, dict[str, Any]]],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """The same single stop ends a poster."""
+    await _set(hass, TV, "playing", MOVIE)
+    await _set(hass, SPEAKER, "idle")
+    await _priority(hass, [TV, SPEAKER])
+
+    await _set(hass, TV, "off")
+    await _wait(hass, freezer, timedelta(minutes=4))
+
+    assert calls == [("end_playback", {"media_player": TV})]
+
+
+async def test_priority_a_lower_player_stopping_changes_nothing(
+    hass: HomeAssistant,
+    calls: list[tuple[str, dict[str, Any]]],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """The winner keeps the frame and is not sent again."""
+    await _set(hass, TV, "playing", MOVIE)
+    await _set(hass, SPEAKER, "playing", SONG)
+    await _priority(hass, [TV, SPEAKER])
+
+    await _set(hass, SPEAKER, "idle")
+    await _wait(hass, freezer, timedelta(minutes=4))
+
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("top", "before", "after", "below", "expected"),
+    [
+        (SPEAKER, SONG, RADIO, (TV, MOVIE), SHOW_POSTER),
+        (TV, MOVIE, APP, (SPEAKER, SONG), SHOW_COVER),
+    ],
+    ids=["radio", "app"],
+)
+async def test_priority_hands_over_when_the_winner_switches_to_nothing_to_show(
+    hass: HomeAssistant,
+    calls: list[tuple[str, dict[str, Any]]],
+    top: str,
+    before: dict[str, Any],
+    after: dict[str, Any],
+    below: tuple[str, dict[str, Any]],
+    expected: tuple[str, dict[str, Any]],
+) -> None:
+    """Switching to a radio or an app gives the frame to the next player at once."""
+    await _set(hass, top, "playing", before)
+    await _set(hass, below[0], "playing", below[1])
+    await _priority(hass, [top, below[0]])
+
+    await _set(hass, top, "playing", after)
+
+    assert calls == [expected]
+
+
+async def test_priority_resuming_on_the_radio_hands_over(
+    hass: HomeAssistant, calls: list[tuple[str, dict[str, Any]]]
+) -> None:
+    """A paused track followed by a radio gives up the place it was keeping."""
+    await _set(hass, SPEAKER, "paused", SONG)
+    await _set(hass, TV, "playing", MOVIE)
+    await _priority(hass, [SPEAKER, TV])
+
+    await _set(hass, SPEAKER, "playing", RADIO)
+
+    assert calls == [SHOW_POSTER]
+
+
+async def test_priority_radio_alone_removes_the_cover(
+    hass: HomeAssistant, calls: list[tuple[str, dict[str, Any]]]
+) -> None:
+    """With no other player, switching to a radio brings the picture back."""
+    await _set(hass, SPEAKER, "playing", SONG)
+    await _priority(hass, [SPEAKER])
+
+    await _set(hass, SPEAKER, "playing", RADIO)
+
+    assert calls == [END_PLAYER]
+
+
+async def test_priority_every_cover_input(
+    hass: HomeAssistant,
+    calls: list[tuple[str, dict[str, Any]]],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """The music inputs reach the services."""
+    await _set(hass, SPEAKER, "idle")
+    await _priority(
+        hass,
+        [SPEAKER],
+        send_artwork=False,
+        style="vinyl",
+        show_title="no",
+        hold_minutes=20,
+        ttl_seconds=240,
+        stop_after=1,
+        engine="abc123",
+    )
+
+    await _play(hass, freezer, SPEAKER, SONG)
+    await _set(hass, SPEAKER, "off")
+    await _wait(hass, freezer, timedelta(seconds=65))
+
+    assert calls == [
+        (
+            "show_now_playing",
+            {
+                "config_entry_id": "abc123",
+                "media_player": SPEAKER,
+                "use_media_player_picture": False,
+                "style": "vinyl",
+                "show_title": False,
+                "hold_minutes": 20,
+                "ttl_seconds": 240,
+            },
+        ),
+        ("end_playback", {"config_entry_id": "abc123", "media_player": SPEAKER}),
+    ]
+
+
+async def test_priority_every_poster_input(
+    hass: HomeAssistant, calls: list[tuple[str, dict[str, Any]]]
+) -> None:
+    """The movie inputs reach the service."""
+    await _set(hass, TV, "idle")
+    await _priority(
+        hass,
+        [TV],
+        use_media_player_picture=False,
+        language=" fr-CA ",
+        ttl_minutes=120,
+        hold_minutes=10,
+        engine="abc123",
+    )
+
+    await _set(hass, TV, "playing", MOVIE)
+
+    assert calls == [
+        (
+            "show_media_poster",
+            {
+                "config_entry_id": "abc123",
+                "media_player": TV,
+                "use_media_player_picture": False,
+                "language": "fr-CA",
+                "ttl_minutes": 120,
+                "hold_minutes": 10,
+            },
+        )
+    ]

@@ -53,9 +53,9 @@ def _last_call(mock: AiohttpClientMocker) -> tuple[str, Any, Any, Any]:
 
 
 def test_supported_version_and_capability_flags() -> None:
-    """The client speaks contract 1 and knows all 20 flags of API_CONTRACT.md."""
+    """The client speaks contract 1 and knows all 21 flags of API_CONTRACT.md."""
     assert SUPPORTED_API_VERSION == 1
-    assert len(ALL_CAPABILITIES) == 20
+    assert len(ALL_CAPABILITIES) == 21
     assert {
         "activity_log",
         "ambient_context",
@@ -70,6 +70,7 @@ def test_supported_version_and_capability_flags() -> None:
         "now_playing",
         "now_playing_dedup",
         "now_playing_stop",
+        "playback_stop",
         "playground",
         "random_discovery",
         "smart_mix",

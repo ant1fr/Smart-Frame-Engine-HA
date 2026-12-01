@@ -12,9 +12,9 @@ Custom [Home Assistant](https://www.home-assistant.io/) integration for
 
 [![Open your Home Assistant instance and open this repository in HACS.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=ant1fr&repository=Smart-Frame-Engine-HA&category=integration)
 
-> **Status:** version 1.1.0. Discovery, setup, authentication, compatibility checks, entities,
+> **Status:** version 1.2.0. Discovery, setup, authentication, compatibility checks, entities,
 > services and blueprints are in place and covered by automated tests that replay the engine's API
-> contract (v1.4). It has **not yet been run against a real engine**: if something behaves
+> contract (v1.5). It has **not yet been run against a real engine**: if something behaves
 > differently from what is described here, please
 > [open an issue](https://github.com/ant1fr/Smart-Frame-Engine-HA/issues).
 
@@ -98,6 +98,10 @@ data:
 - `smart_frame_engine.end_now_playing` (needs `now_playing_stop`, engine 1.2.0): call it when
   playback stops, so the cover leaves and the previous picture comes back. With `media_player`, only
   the cover that player put up is removed; posters and text cards are never touched.
+- `smart_frame_engine.end_playback` (needs `playback_stop`, engine 1.3.0): call it when a
+  `media_player` stops, so the album cover or poster it put up leaves and the previous picture
+  comes back. `media_player` is required; text cards and other players' pictures are never touched.
+  On engine 1.2 it only removes album covers.
 - `smart_frame_engine.show_media_poster` (needs `display_tmdb`): finds a movie or series on TMDB
   and shows its poster. Pass a `media_player` and the title, type (movie or series) and season are
   read from it. Other fields: `query`, `media_type`, `season`, `year`, `language`, `fallback_url`,
@@ -136,10 +140,22 @@ Blueprints), or copy the files into `config/blueprints/automation/smart_frame_en
 | `title_card.yaml` | Shows a text card when your trigger fires | [![Import](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fant1fr%2FSmart-Frame-Engine-HA%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fsmart_frame_engine%2Ftitle_card.yaml) |
 | `now_playing_cover.yaml` | Shows the album cover of the music playing | [![Import](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fant1fr%2FSmart-Frame-Engine-HA%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fsmart_frame_engine%2Fnow_playing_cover.yaml) |
 | `tv_poster.yaml` | Shows the poster of the movie or series playing | [![Import](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fant1fr%2FSmart-Frame-Engine-HA%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fsmart_frame_engine%2Ftv_poster.yaml) |
+| `media_priority.yaml` | Shows covers and posters from several players, by priority | [![Import](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fant1fr%2FSmart-Frame-Engine-HA%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fsmart_frame_engine%2Fmedia_priority.yaml) |
+
+**Several speakers and TVs?** Use `media_priority.yaml`: drag your players into order, and the
+first one in the list that is playing a movie, a series or music gets the frame. Players below it
+are ignored until it has been stopped for a few minutes, then the next one that is playing takes
+over. When none is, its album cover or poster is removed. Do not also keep the single player cover
+or poster automations for the same players, or they will compete with it.
+
+**Posters are removed on stop with engine 1.3.0 or later**, and resuming does not redraw a poster
+that is still on the frame. With an older engine posters stay until their duration is over. The
+poster blueprint removes its poster after 5 minutes without playback (adjustable). If you
+imported a blueprint before, update the integration first, then re-import the blueprint.
 
 The album cover blueprint keeps the cover up while the music plays, brings your picture back a
-few minutes after it stops, and leaves the frame alone for radio. If you imported it before,
-re-import it (**Settings > Automations & scenes > Blueprints > ⋮ > Re-import blueprint**). Music
+few minutes after it stops, and leaves the frame alone for radio. To re-import a blueprint, use
+**Settings > Automations & scenes > Blueprints > ⋮ > Re-import blueprint**. Music
 cast straight from a phone app to a speaker is not reported to Home Assistant, so it cannot be
 shown: start it from Music Assistant instead.
 
