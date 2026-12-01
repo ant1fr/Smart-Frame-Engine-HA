@@ -8,7 +8,7 @@ call with the integration's real service schemas.
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import json
 from pathlib import Path
 import re
@@ -22,6 +22,7 @@ from homeassistant.components.blueprint import models
 from homeassistant.components.blueprint.schemas import BLUEPRINT_SCHEMA
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.setup import async_setup_component
 from homeassistant.util.yaml import load_yaml
 import pytest
@@ -41,6 +42,7 @@ SCHEMAS = {
     services.SERVICE_CLEAR_AMBIENT_CONTEXT: services.CLEAR_AMBIENT_CONTEXT_SCHEMA,
     services.SERVICE_SEND_TITLE_CARD: services.SEND_TITLE_CARD_SCHEMA,
     services.SERVICE_SHOW_NOW_PLAYING: services.SHOW_NOW_PLAYING_SCHEMA,
+    services.SERVICE_END_NOW_PLAYING: services.END_NOW_PLAYING_SCHEMA,
     services.SERVICE_SHOW_MEDIA_POSTER: services.SHOW_MEDIA_POSTER_SCHEMA,
 }
 
@@ -89,7 +91,9 @@ def test_blueprint_only_uses_existing_services_and_fields(path: Path) -> None:
     )
     data = load_yaml(str(path))
     calls = [
-        step for step in data["actions"] if str(step.get("action", "")).startswith(f"{DOMAIN}.")
+        step
+        for step in _steps(data["actions"])
+        if str(step.get("action", "")).startswith(f"{DOMAIN}.")
     ]
     assert calls, "the blueprint calls no smart_frame_engine service"
     for step in calls:
@@ -99,6 +103,15 @@ def test_blueprint_only_uses_existing_services_and_fields(path: Path) -> None:
         assert sent
         assert sent <= {str(key) for key in SCHEMAS[service].schema}, (service, sent)
         assert sent <= set(definitions[service]["fields"]), (service, sent)
+
+
+def _steps(node: Any) -> list[dict[str, Any]]:
+    """Every mapping of an action sequence, nested ``if`` branches included."""
+    if isinstance(node, list):
+        return [step for item in node for step in _steps(item)]
+    if isinstance(node, dict):
+        return [node, *(step for value in node.values() for step in _steps(value))]
+    return []
 
 
 def test_readme_lists_every_blueprint() -> None:
@@ -540,6 +553,23 @@ SONG = {
     "media_position": 0,
 }
 SHOW_COVER = ("show_now_playing", {"media_player": SPEAKER, "use_media_player_picture": True})
+END_COVER = ("end_now_playing", {"media_player": SPEAKER})
+
+
+async def _wait(hass: HomeAssistant, freezer: FrozenDateTimeFactory, delta: timedelta) -> None:
+    """Let ``delta`` pass for Home Assistant's timers."""
+    freezer.tick(delta)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+
+
+async def _resume(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    """Play again under a frozen clock, then let the blueprint's settle delay pass.
+
+    ``_set`` would wait for that delay, which never ends while the clock stands still.
+    """
+    hass.states.async_set(SPEAKER, "playing", SONG)
+    await _wait(hass, freezer, timedelta(seconds=3))
 
 
 async def test_music_shows_the_cover_when_playback_starts(
@@ -852,3 +882,129 @@ async def test_tv_a_new_title_that_also_starts_playback_is_not_sent_twice(
     await _set(hass, TV, "playing", MOVIE | {"media_title": "Dune"})
 
     assert calls == [SHOW_POSTER]
+
+
+async def test_music_removes_the_cover_a_while_after_playback_stops(
+    hass: HomeAssistant,
+    calls: list[tuple[str, dict[str, Any]]],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Nothing happens right away; after three minutes the cover is ended, once."""
+    await _set(hass, SPEAKER, "playing", SONG)
+    await _setup(hass, "now_playing_cover", {"media_player": SPEAKER})
+
+    await _set(hass, SPEAKER, "paused", SONG)
+    await _wait(hass, freezer, timedelta(minutes=2, seconds=50))
+    assert calls == []
+
+    await _wait(hass, freezer, timedelta(seconds=15))
+    assert calls == [END_COVER]
+
+    await _set(hass, SPEAKER, "idle", SONG)  # still not playing: not a new stop
+    await _wait(hass, freezer, timedelta(minutes=10))
+    assert calls == [END_COVER]
+
+
+async def test_music_a_short_pause_keeps_the_cover(
+    hass: HomeAssistant,
+    calls: list[tuple[str, dict[str, Any]]],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Resuming before the delay is over cancels the removal."""
+    await _set(hass, SPEAKER, "playing", SONG)
+    await _setup(hass, "now_playing_cover", {"media_player": SPEAKER})
+
+    await _set(hass, SPEAKER, "paused", SONG)
+    await _wait(hass, freezer, timedelta(minutes=1))
+    await _resume(hass, freezer)
+    await _wait(hass, freezer, timedelta(minutes=10))
+
+    assert calls == [SHOW_COVER]
+
+
+async def test_music_stop_delay_and_engine_are_inputs(
+    hass: HomeAssistant,
+    calls: list[tuple[str, dict[str, Any]]],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """The delay is configurable and the engine is forwarded."""
+    await _set(hass, SPEAKER, "playing", SONG)
+    await _setup(
+        hass,
+        "now_playing_cover",
+        {"media_player": SPEAKER, "stop_after": 1, "engine": "abc123"},
+    )
+
+    await _set(hass, SPEAKER, "off")
+    await _wait(hass, freezer, timedelta(seconds=65))
+
+    assert calls == [("end_now_playing", {"config_entry_id": "abc123", "media_player": SPEAKER})]
+
+
+@pytest.mark.parametrize(
+    "radio",
+    [
+        # Music Assistant names the radio in the address, even when a length is reported.
+        SONG | {"media_title": "Digital Love", "media_content_id": "library://radio/12"},
+        {"media_artist": "Air", "media_title": "La femme d'argent"},
+        {"media_title": "France Inter"},
+    ],
+)
+async def test_music_radio_removes_the_cover_instead_of_showing_one(
+    hass: HomeAssistant,
+    calls: list[tuple[str, dict[str, Any]]],
+    radio: dict[str, Any],
+) -> None:
+    """Switching to a radio brings the picture back; no cover is shown."""
+    await _set(hass, SPEAKER, "playing", SONG)
+    await _setup(hass, "now_playing_cover", {"media_player": SPEAKER})
+
+    await _set(hass, SPEAKER, "playing", radio)
+
+    assert calls == [END_COVER]
+
+
+async def test_music_a_library_track_is_not_taken_for_radio(
+    hass: HomeAssistant, calls: list[tuple[str, dict[str, Any]]]
+) -> None:
+    """A Music Assistant track address does not match."""
+    await _set(hass, SPEAKER, "idle")
+    await _setup(hass, "now_playing_cover", {"media_player": SPEAKER})
+
+    await _set(hass, SPEAKER, "playing", SONG | {"media_content_id": "deezer://track/3135556"})
+
+    assert calls == [SHOW_COVER]
+
+
+async def test_music_radio_can_be_shown(
+    hass: HomeAssistant, calls: list[tuple[str, dict[str, Any]]]
+) -> None:
+    """With 'Ignore radio' off, a stream with an artist gets its cover."""
+    await _set(hass, SPEAKER, "idle")
+    await _setup(hass, "now_playing_cover", {"media_player": SPEAKER, "ignore_radio": False})
+
+    await _set(hass, SPEAKER, "playing", {"media_artist": "Air", "media_title": "Sexy Boy"})
+
+    assert calls == [SHOW_COVER]
+
+
+async def test_music_an_older_engine_does_not_break_the_automation(
+    hass: HomeAssistant,
+    calls: list[tuple[str, dict[str, Any]]],
+    freezer: FrozenDateTimeFactory,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The refused stop is tolerated and the next cover is still shown."""
+
+    async def _refuse(call: ServiceCall) -> None:
+        raise ServiceValidationError("capability_not_supported")
+
+    hass.services.async_register(DOMAIN, services.SERVICE_END_NOW_PLAYING, _refuse)
+    await _set(hass, SPEAKER, "playing", SONG)
+    await _setup(hass, "now_playing_cover", {"media_player": SPEAKER})
+
+    await _set(hass, SPEAKER, "paused", SONG)
+    await _wait(hass, freezer, timedelta(minutes=4))
+    await _resume(hass, freezer)
+
+    assert calls == [SHOW_COVER]

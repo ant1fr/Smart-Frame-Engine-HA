@@ -983,12 +983,14 @@ class SmartFrameClient:
         show_title: bool | None = None,
         style: MusicStyle | None = None,
         ttl_seconds: int | None = None,
+        player: str | None = None,
     ) -> DisplayResult:
         """``POST /api/display/now-playing``: show the cover of the track that is playing.
 
         The cover given in ``artwork_url`` is tried first; without a usable one the engine
         looks a cover up itself (``enrich_artwork``, on by default). Omitted options keep
         the engine's defaults. Sending the album that is already shown only moves its expiry.
+        ``player`` needs the ``now_playing_stop`` capability: older engines reject it.
         """
         body: dict[str, Any] = {"artist": artist}
         optional: dict[str, Any] = {
@@ -1004,10 +1006,20 @@ class SmartFrameClient:
             "show_title": show_title,
             "style": style,
             "ttl_seconds": ttl_seconds,
+            "player": player,
         }
         body.update({key: value for key, value in optional.items() if value is not None})
         _, data = await self._json("POST", "/api/display/now-playing", json_body=body)
         return DisplayResult.from_dict(data)
+
+    async def async_end_now_playing(self, player: str | None = None) -> None:
+        """``DELETE /api/display/now-playing``: playback stopped, end the album cover.
+
+        With ``player``, only the cover that player put up is ended. Nothing to end is not
+        an error.
+        """
+        params = {"player": player} if player else None
+        await self._json("DELETE", "/api/display/now-playing", params=params)
 
     async def async_display_tmdb(
         self,

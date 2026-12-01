@@ -14,7 +14,7 @@ Custom [Home Assistant](https://www.home-assistant.io/) integration for
 
 > **Status:** version 1.0.1. Discovery, setup, authentication, compatibility checks, entities,
 > services and blueprints are in place and covered by automated tests that replay the engine's API
-> contract (v1.2). It has **not yet been run against a real engine**: if something behaves
+> contract (v1.4). It has **not yet been run against a real engine**: if something behaves
 > differently from what is described here, please
 > [open an issue](https://github.com/ant1fr/Smart-Frame-Engine-HA/issues).
 
@@ -95,6 +95,9 @@ data:
   anything you set yourself wins. Other fields: `artist`, `album`, `title`, `artwork_url`,
   `duration_seconds`, `position_seconds`, `style` (`sleeve` or `vinyl`), `show_title`,
   `enrich_artwork`, `ephemeral`, `ttl_seconds`, `hold_minutes`, `push_to_fraimic`.
+- `smart_frame_engine.end_now_playing` (needs `now_playing_stop`, engine 1.2.0): call it when
+  playback stops, so the cover leaves and the previous picture comes back. With `media_player`, only
+  the cover that player put up is removed; posters and text cards are never touched.
 - `smart_frame_engine.show_media_poster` (needs `display_tmdb`): finds a movie or series on TMDB
   and shows its poster. Pass a `media_player` and the title, type (movie or series) and season are
   read from it. Other fields: `query`, `media_type`, `season`, `year`, `language`, `fallback_url`,
@@ -133,6 +136,12 @@ Blueprints), or copy the files into `config/blueprints/automation/smart_frame_en
 | `title_card.yaml` | Shows a text card when your trigger fires | [![Import](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fant1fr%2FSmart-Frame-Engine-HA%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fsmart_frame_engine%2Ftitle_card.yaml) |
 | `now_playing_cover.yaml` | Shows the album cover of the music playing | [![Import](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fant1fr%2FSmart-Frame-Engine-HA%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fsmart_frame_engine%2Fnow_playing_cover.yaml) |
 | `tv_poster.yaml` | Shows the poster of the movie or series playing | [![Import](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fant1fr%2FSmart-Frame-Engine-HA%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fsmart_frame_engine%2Ftv_poster.yaml) |
+
+The album cover blueprint keeps the cover up while the music plays, brings your picture back a
+few minutes after it stops, and leaves the frame alone for radio. If you imported it before,
+re-import it (**Settings > Automations & scenes > Blueprints > ⋮ > Re-import blueprint**). Music
+cast straight from a phone app to a speaker is not reported to Home Assistant, so it cannot be
+shown: start it from Music Assistant instead.
 
 The weather and presence blueprints re-send their value every 30 minutes, and each value expires
 on its own after its lifetime, so the engine forgets it if Home Assistant stops updating it. Every
